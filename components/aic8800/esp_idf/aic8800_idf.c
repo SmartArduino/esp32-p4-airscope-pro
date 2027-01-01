@@ -140,8 +140,16 @@ static uint16_t phy_rate(const aic_ext_rxinfo_t *r)
     return (uint32_t)carriers[he][r->bw] * r->nss * s_mcs_bits[r->mcs] * 100 / 12 / symbol;
 }
 
+static uint16_t guard_interval_ns(const aic_ext_rxinfo_t *r)
+{
+    static const uint16_t he[4] = { 800, 1600, 3200, 3200 };
+
+    return r->format < 2 ? 0 : r->format >= 5 ? he[r->gi & 3] : r->gi ? 400 : 800;
+}
+
 static void monitor_rx(struct aic_monitor_frame *frame, void *arg)
 {
+    static const uint8_t he_format[4] = { 0, 2, 1, 3 }; // chip: single user, multi-user, extended range, trigger based
     (void)arg;
     aic8800_frame_cb_t cb = s_frame_cb;
     aic_ext_rxinfo_t rx;
@@ -164,11 +172,21 @@ static void monitor_rx(struct aic_monitor_frame *frame, void *arg)
         .bw_mhz = 20 << (rx.bw > 2 ? 2 : rx.bw),
         .new_ppdu = rx.new_ppdu,
         .rate_100kbps = phy_rate(&rx),
+        .gi_ns = guard_interval_ns(&rx),
+        .ldpc = rx.ldpc,
+        .stbc = rx.stbc,
+        .he_format = rx.format >= 5 && rx.format <= 8 ? he_format[rx.format - 5] : 0,
     };
     cb(&f, s_frame_arg);
 }
 
-esp_err_t aic8800_monitor_start(uint16_t freq, aic8800_frame_cb_t cb, void *arg)
+// Bits are described at aic_wifi_monitor_set_filter(). The vendor's default leaves out RTS, CTS, ACK,
+// CF-End, the other control frames and block ACKs for somebody else.
+#define FILTER_VENDOR_DEFAULT 0x3507A3DC
+#define FILTER_CONTROL        0x00F81000
+#define FILTER_MANAGEMENT     0x0000A3DC
+
+esp_err_t aic8800_monitor_start(uint16_t freq, aic8800_filter_t filter, aic8800_frame_cb_t cb, void *arg)
 {
     ESP_RETURN_ON_FALSE(cb, ESP_ERR_INVALID_ARG, TAG, "no callback");
     ESP_RETURN_ON_FALSE(s_ready, ESP_ERR_INVALID_STATE, TAG, "not initialized");
@@ -178,6 +196,9 @@ esp_err_t aic8800_monitor_start(uint16_t freq, aic8800_frame_cb_t cb, void *arg)
     if (!s_monitor) {
         s_frame_arg = arg;
         s_frame_cb = cb;
+        // Not started yet, so this only stores the value
+        aic_wifi_monitor_set_filter(filter == AIC8800_FILTER_MANAGEMENT ? FILTER_MANAGEMENT
+                                                                        : FILTER_VENDOR_DEFAULT | FILTER_CONTROL);
         s_monitor = aic_wifi_monitor_start(freq, monitor_rx, NULL) == 0;
         err = s_monitor ? ESP_OK : ESP_FAIL;
     }

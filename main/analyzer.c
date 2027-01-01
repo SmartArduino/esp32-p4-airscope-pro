@@ -58,6 +58,8 @@ static uint32_t s_frames;
 
 static TaskHandle_t s_task;
 static volatile uint16_t s_wanted_freq;
+static volatile bool s_paused;
+static SemaphoreHandle_t s_parked; /* given while the task is paused */
 static void (*s_on_change)(void);
 
 static uint8_t channel_number(uint16_t freq)
@@ -339,20 +341,20 @@ static void listen(size_t index, uint16_t freq)
 {
     measure(index);
     s_on_change();
-    if (s_wanted_freq != freq) {
+    if (s_wanted_freq != freq || s_paused) {
         return;
     }
-    esp_err_t err = aic8800_monitor_start(freq, on_frame, NULL);
+    esp_err_t err = aic8800_monitor_start(freq, AIC8800_FILTER_ALL, on_frame, NULL);
     if (err != ESP_OK) {
         ESP_LOGE(TAG, "monitor: %s", esp_err_to_name(err));
         vTaskDelay(pdMS_TO_TICKS(500));
         return;
     }
     int64_t start = esp_timer_get_time();
-    for (int i = 0; i < RESURVEY_SECONDS && s_wanted_freq == freq; i++) {
+    for (int i = 0; i < RESURVEY_SECONDS && s_wanted_freq == freq && !s_paused; i++) {
         ulTaskNotifyTake(pdTRUE, pdMS_TO_TICKS(1000));
         int64_t now = esp_timer_get_time();
-        if (s_wanted_freq != freq) {
+        if (s_wanted_freq != freq || s_paused) {
             break;
         }
         xSemaphoreTake(s_lock, portMAX_DELAY);
@@ -393,6 +395,10 @@ static void analyzer_task(void *arg)
     size_t next = 0;
     uint16_t current = 0;
     while (true) {
+        while (s_paused) {
+            xSemaphoreGive(s_parked);
+            ulTaskNotifyTake(pdTRUE, portMAX_DELAY);
+        }
         uint16_t wanted = s_wanted_freq;
         size_t index = 0;
         while (wanted && index < count && freqs[index] != wanted) {
@@ -427,7 +433,8 @@ void analyzer_start(void (*on_change)(void))
 {
     s_on_change = on_change;
     s_lock = xSemaphoreCreateMutex();
-    assert(s_lock);
+    s_parked = xSemaphoreCreateBinary();
+    assert(s_lock && s_parked);
     BaseType_t ok = xTaskCreatePinnedToCore(analyzer_task, "analyzer", 8192, NULL, 3, &s_task, TASK_CORE);
     assert(ok == pdPASS);
 }
@@ -435,6 +442,20 @@ void analyzer_start(void (*on_change)(void))
 void analyzer_listen(uint16_t freq)
 {
     s_wanted_freq = freq;
+    xTaskNotifyGive(s_task);
+}
+
+void analyzer_pause(void)
+{
+    xSemaphoreTake(s_parked, 0); /* may be left over from the last pause */
+    s_paused = true;
+    xTaskNotifyGive(s_task);
+    xSemaphoreTake(s_parked, portMAX_DELAY);
+}
+
+void analyzer_resume(void)
+{
+    s_paused = false;
     xTaskNotifyGive(s_task);
 }
 

@@ -1,9 +1,11 @@
-/* AirScope Pro: shows how busy every Wi-Fi channel is and who uses it, on the ESPP4-A dev board. */
+/* AirScope Pro: shows how busy every Wi-Fi channel is and who uses it, and records frames to the
+ * TF card. For the ESPP4-A dev board. */
 #include "esp_board_manager_includes.h"
 #include "esp_log.h"
 #include "esp_lvgl_port.h"
 
 #include "analyzer.h"
+#include "capture.h"
 #include "ui.h"
 
 #define LCD_H_RES 480
@@ -57,5 +59,6 @@ void app_main(void)
 {
     display_start();
     ESP_LOGI(TAG, "display ready, starting the radio");
+    capture_init(ui_refresh);
     analyzer_start(ui_refresh);
 }

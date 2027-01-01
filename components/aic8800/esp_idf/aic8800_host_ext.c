@@ -166,13 +166,19 @@ void aic_ext_rxinfo(const uint8_t *payload, aic_ext_rxinfo_t *out)
         out->mcs = v->ht.mcs % 8;
         out->nss = v->ht.mcs / 8 + 1;
         out->gi = v->ht.short_gi;
+        out->ldpc = v->ht.fec;
+        out->stbc = v->ht.stbc;
     } else if (out->format == 4) {
         out->mcs = v->vht.mcs;
         out->nss = v->vht.nss + 1;
         out->gi = v->vht.short_gi;
+        out->ldpc = v->vht.fec;
+        out->stbc = v->vht.stbc;
     } else if (out->format >= 5) {
         out->mcs = v->he.mcs;
         out->nss = v->he.nss + 1;
         out->gi = v->he.gi_type;
+        out->ldpc = v->he.fec;
+        out->stbc = v->he.stbc;
     }
 }

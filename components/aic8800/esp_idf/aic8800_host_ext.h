@@ -22,6 +22,8 @@ typedef struct {
     uint8_t nss;      // number of streams
     bool new_ppdu;    // first (or only) frame of a transmission
     uint8_t gi;       // HT/VHT: 1 = short; HE: 0 = 0.8, 1 = 1.6, 2 = 3.2 us
+    bool ldpc;
+    bool stbc;
 } aic_ext_rxinfo_t;
 
 size_t aic_ext_channels(uint16_t *freqs, size_t max);

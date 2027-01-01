@@ -3,5 +3,5 @@
 /* Call with the LVGL lock held. */
 void ui_create(void);
 
-/* Redraws from the latest analyzer results. Takes the LVGL lock itself. */
+/* Redraws from the latest results of the analyzer and the capture. Takes the LVGL lock itself. */
 void ui_refresh(void);

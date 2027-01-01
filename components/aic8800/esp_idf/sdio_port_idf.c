@@ -16,6 +16,7 @@
 #include "sdkconfig.h"
 #include "sdmmc_cmd.h"
 
+#include "aic8800.h"
 #include "aic8800_idf.h"
 #include "aic_log.h"
 #include "plat_port.h"
@@ -93,6 +94,16 @@ static void bus_unlock(void)
     if (sdio_dev.bus_txrx) {
         aicwf_rtos_mutex_unlock(sdio_dev.bus_txrx);
     }
+}
+
+void aic8800_bus_hold(void)
+{
+    bus_lock();
+}
+
+void aic8800_bus_release(void)
+{
+    bus_unlock();
 }
 
 static void count_result(int err)

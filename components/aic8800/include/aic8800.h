@@ -56,14 +56,29 @@ typedef struct {
     uint8_t bw_mhz;
     bool new_ppdu;         // false for the later frames of an aggregate, which share one preamble
     uint16_t rate_100kbps; // PHY rate in units of 100 kbit/s, 0 if unknown
+    uint16_t gi_ns;        // guard interval, 0 for legacy frames
+    bool ldpc;
+    bool stbc;
+    uint8_t he_format;     // only for Wi-Fi 6: 0 single user, 1 extended range, 2 multi-user, 3 trigger based
 } aic8800_frame_t;
+
+typedef enum {
+    AIC8800_FILTER_ALL,        // management, control and data frames
+    AIC8800_FILTER_MANAGEMENT,
+} aic8800_filter_t;
 
 // Runs in the driver's receive task: be quick and do not call the driver.
 typedef void (*aic8800_frame_cb_t)(const aic8800_frame_t *frame, void *arg);
 
-esp_err_t aic8800_monitor_start(uint16_t freq, aic8800_frame_cb_t cb, void *arg);
+esp_err_t aic8800_monitor_start(uint16_t freq, aic8800_filter_t filter, aic8800_frame_cb_t cb, void *arg);
 esp_err_t aic8800_monitor_set_channel(uint16_t freq);
 esp_err_t aic8800_monitor_stop(void);
+
+// Keeps the driver off the SDMMC controller until released. The TF card uses the other slot of the
+// same controller. Reading and writing it is safe at any time, but mounting and unmounting
+// reconfigure the controller without regard to transfers that run on this slot.
+void aic8800_bus_hold(void);
+void aic8800_bus_release(void);
 
 #ifdef __cplusplus
 }

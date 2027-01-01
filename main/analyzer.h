@@ -59,4 +59,8 @@ void analyzer_start(void (*on_change)(void));
 /* Stays on one channel and lists its devices. 0 returns to measuring all channels. */
 void analyzer_listen(uint16_t freq);
 
+/* Leaves the radio to somebody else. Returns once it is free. */
+void analyzer_pause(void);
+void analyzer_resume(void);
+
 void analyzer_snapshot(analyzer_state_t *out);

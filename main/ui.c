@@ -1,4 +1,4 @@
-/* Touch UI: busy time of all channels, and the devices using one of them. */
+/* Touch UI: busy time of all channels, the devices using one of them, and recording its frames. */
 #include "ui.h"
 
 #include <stdio.h>
@@ -8,6 +8,7 @@
 #include "lvgl.h"
 
 #include "analyzer.h"
+#include "capture.h"
 
 #define COL_BG     0x0b1220
 #define COL_PANEL  0x131c2e
@@ -54,6 +55,19 @@ static lv_obj_t *s_tile_frames;
 static lv_obj_t *s_history;
 static lv_obj_t *s_detail_note;
 static lv_obj_t *s_table;
+
+static lv_obj_t *s_capture;
+static lv_obj_t *s_capture_title;
+static lv_obj_t *s_capture_back;
+static lv_obj_t *s_capture_filter[2]; /* all frames, management only */
+static lv_obj_t *s_capture_time;
+static lv_obj_t *s_capture_size;
+static lv_obj_t *s_capture_frames;
+static lv_obj_t *s_capture_lost;
+static lv_obj_t *s_capture_types;
+static lv_obj_t *s_capture_status;
+static lv_obj_t *s_capture_button;
+static bool s_management_only;
 
 /* ---- Helpers ---- */
 
@@ -348,9 +362,22 @@ static void history_draw(lv_event_t *e)
     }
 }
 
-static lv_obj_t *make_tile(lv_obj_t *parent, int x, const char *title)
+static lv_obj_t *make_page(lv_obj_t *scr)
 {
-    lv_obj_t *panel = make_panel(parent, x, 76, 146, 84);
+    lv_obj_t *page = lv_obj_create(scr);
+    lv_obj_set_size(page, lv_pct(100), lv_pct(100));
+    lv_obj_set_style_bg_color(page, lv_color_hex(COL_BG), 0);
+    lv_obj_set_style_border_width(page, 0, 0);
+    lv_obj_set_style_radius(page, 0, 0);
+    lv_obj_set_style_pad_all(page, 0, 0);
+    lv_obj_remove_flag(page, LV_OBJ_FLAG_SCROLLABLE);
+    lv_obj_add_flag(page, LV_OBJ_FLAG_HIDDEN);
+    return page;
+}
+
+static lv_obj_t *make_tile(lv_obj_t *parent, int x, int y, int w, const char *title)
+{
+    lv_obj_t *panel = make_panel(parent, x, y, w, 84);
     lv_obj_set_pos(make_label(panel, &lv_font_montserrat_14, COL_DIM, title), 14, 10);
     lv_obj_t *value = make_label(panel, &lv_font_montserrat_28, COL_TEXT, "-");
     lv_obj_set_pos(value, 14, 36);
@@ -426,22 +453,14 @@ static void back_clicked(lv_event_t *e)
 
 static void create_detail(lv_obj_t *scr)
 {
-    s_detail = lv_obj_create(scr);
-    lv_obj_set_size(s_detail, lv_pct(100), lv_pct(100));
-    lv_obj_set_style_bg_color(s_detail, lv_color_hex(COL_BG), 0);
-    lv_obj_set_style_border_width(s_detail, 0, 0);
-    lv_obj_set_style_radius(s_detail, 0, 0);
-    lv_obj_set_style_pad_all(s_detail, 0, 0);
-    lv_obj_remove_flag(s_detail, LV_OBJ_FLAG_SCROLLABLE);
-    lv_obj_add_flag(s_detail, LV_OBJ_FLAG_HIDDEN);
-
+    s_detail = make_page(scr);
     make_button(s_detail, MARGIN, 12, 56, 48, LV_SYMBOL_LEFT, COL_LINE, back_clicked, NULL);
     s_detail_title = make_label(s_detail, &lv_font_montserrat_28, COL_ACCENT, "");
     lv_obj_set_pos(s_detail_title, 82, 19);
 
-    s_tile_busy = make_tile(s_detail, MARGIN, "Busy");
-    s_tile_decoded = make_tile(s_detail, MARGIN + 157, "Decoded");
-    s_tile_frames = make_tile(s_detail, MARGIN + 314, "Frames/s");
+    s_tile_busy = make_tile(s_detail, MARGIN, 76, 146, "Busy");
+    s_tile_decoded = make_tile(s_detail, MARGIN + 157, 76, 146, "Decoded");
+    s_tile_frames = make_tile(s_detail, MARGIN + 314, 76, 146, "Frames/s");
 
     s_history = make_panel(s_detail, MARGIN, 170, CONTENT_W, 170);
     lv_obj_add_event_cb(s_history, history_draw, LV_EVENT_DRAW_POST, NULL);
@@ -471,6 +490,171 @@ static void create_detail(lv_obj_t *scr)
     lv_obj_set_style_border_side(t, LV_BORDER_SIDE_BOTTOM, LV_PART_ITEMS);
     lv_obj_set_style_pad_ver(t, 8, LV_PART_ITEMS);
     lv_obj_set_style_pad_hor(t, 4, LV_PART_ITEMS);
+}
+
+/* ---- Recording ---- */
+
+static void show_filter(void)
+{
+    for (int i = 0; i < 2; i++) {
+        bool on = s_management_only == i;
+        lv_obj_set_style_bg_color(s_capture_filter[i], lv_color_hex(on ? COL_ACCENT : COL_LINE), 0);
+        lv_obj_set_style_text_color(lv_obj_get_child(s_capture_filter[i], 0), lv_color_hex(on ? COL_BG : COL_TEXT), 0);
+    }
+}
+
+static void set_enabled(lv_obj_t *btn, bool enabled)
+{
+    /* Not LV_STATE_DISABLED: the theme then makes the text unreadable */
+    if (enabled) {
+        lv_obj_add_flag(btn, LV_OBJ_FLAG_CLICKABLE);
+    } else {
+        lv_obj_remove_flag(btn, LV_OBJ_FLAG_CLICKABLE);
+    }
+    lv_obj_set_style_opa(btn, enabled ? LV_OPA_COVER : LV_OPA_60, 0);
+}
+
+static void show_capture_status(const capture_state_t *c)
+{
+    static const char *const phases[] = {
+        [CAPTURE_STARTING] = "Opening the TF card...",
+        [CAPTURE_STOPPING] = "Saving...",
+    };
+    static const char *const problems[] = {
+        [CAPTURE_NO_CARD] = "No TF card. Insert one and press Start again.",
+        [CAPTURE_CARD_UNREADABLE] = "The TF card cannot be read. It must be formatted with FAT32. Cards above 32 GB are "
+                                    "sold with exFAT, which does not work here.",
+        [CAPTURE_CARD_FULL] = "The TF card is full.",
+        [CAPTURE_WRITE_FAILED] = "Writing to the TF card failed.",
+        [CAPTURE_RADIO_FAILED] = "The wireless module did not start listening. See the serial log.",
+        [CAPTURE_NO_MEMORY] = "Not enough memory.",
+    };
+    char saved[96] = "";
+
+    if (c->phase == CAPTURE_RUNNING) {
+        lv_label_set_text_fmt(s_capture_status, "Recording to %s\n%d MB free on the card", c->file, (int)c->free_mb);
+        return;
+    }
+    if (c->phase != CAPTURE_IDLE) {
+        lv_label_set_text(s_capture_status, phases[c->phase]);
+        return;
+    }
+    if (c->files && c->result == CAPTURE_WRITE_FAILED) {
+        snprintf(saved, sizeof(saved), "%s is incomplete.", c->file);
+    } else if (c->files > 1) {
+        snprintf(saved, sizeof(saved), "Saved in %d files, the last one is %s", (int)c->files, c->file);
+    } else if (c->files == 1) {
+        snprintf(saved, sizeof(saved), "Saved as %s", c->file);
+    }
+    if (c->result != CAPTURE_OK) {
+        lv_label_set_text_fmt(s_capture_status, "%s%s%s", problems[c->result], saved[0] ? "\n" : "", saved);
+    } else if (saved[0]) {
+        lv_label_set_text_fmt(s_capture_status, "%s\nThe card can be removed now.", saved);
+    } else {
+        lv_label_set_text(s_capture_status, "Insert a TF card formatted with FAT32, then press Start.");
+    }
+}
+
+static void show_capture(void)
+{
+    capture_state_t c;
+    capture_snapshot(&c);
+    bool idle = c.phase == CAPTURE_IDLE;
+
+    lv_label_set_text_fmt(s_capture_time, "%d:%02d:%02d", (int)(c.seconds / 3600), (int)(c.seconds / 60 % 60),
+                          (int)(c.seconds % 60));
+    if (c.bytes < 1024 * 1024) {
+        lv_label_set_text_fmt(s_capture_size, "%d KB", (int)(c.bytes / 1024));
+    } else {
+        int tenths = c.bytes * 10 / (1024 * 1024);
+        lv_label_set_text_fmt(s_capture_size, "%d.%d MB", tenths / 10, tenths % 10);
+    }
+    lv_label_set_text_fmt(s_capture_frames, "%u", (unsigned)c.frames);
+    lv_label_set_text_fmt(s_capture_lost, "%u", (unsigned)c.lost);
+    lv_obj_set_style_text_color(s_capture_lost, lv_color_hex(c.lost ? COL_BUSY : COL_TEXT), 0);
+    lv_label_set_text_fmt(s_capture_types, "Management %u    Control %u    Data %u", (unsigned)c.management,
+                          (unsigned)c.control, (unsigned)c.data);
+    show_capture_status(&c);
+
+    set_enabled(s_capture_back, idle);
+    set_enabled(s_capture_filter[0], idle);
+    set_enabled(s_capture_filter[1], idle);
+    set_enabled(s_capture_button, idle || c.phase == CAPTURE_RUNNING);
+    lv_label_set_text(lv_obj_get_child(s_capture_button, 0), idle ? "Start" : "Stop");
+    lv_obj_set_style_bg_color(s_capture_button, lv_color_hex(idle ? COL_ACCENT : COL_BUSY), 0);
+}
+
+static void capture_open_clicked(lv_event_t *e)
+{
+    if (s_selected < 0 || s_selected >= (int)s_snap.channel_count) {
+        return;
+    }
+    const channel_info_t *ch = &s_snap.channels[s_selected];
+    lv_label_set_text_fmt(s_capture_title, "Record channel %d", ch->number);
+    show_filter();
+    show_capture();
+    lv_obj_remove_flag(s_capture, LV_OBJ_FLAG_HIDDEN);
+}
+
+static void capture_back_clicked(lv_event_t *e)
+{
+    lv_obj_add_flag(s_capture, LV_OBJ_FLAG_HIDDEN);
+}
+
+static void capture_filter_clicked(lv_event_t *e)
+{
+    s_management_only = (intptr_t)lv_event_get_user_data(e);
+    show_filter();
+}
+
+static void capture_button_clicked(lv_event_t *e)
+{
+    capture_state_t c;
+    capture_snapshot(&c);
+    if (c.phase == CAPTURE_IDLE) {
+        const channel_info_t *ch = &s_snap.channels[s_selected];
+        capture_start(ch->freq, ch->number, s_management_only);
+    } else {
+        capture_stop();
+    }
+    show_capture();
+}
+
+static void create_capture(lv_obj_t *scr)
+{
+    s_capture = make_page(scr);
+    s_capture_back = make_button(s_capture, MARGIN, 12, 56, 48, LV_SYMBOL_LEFT, COL_LINE, capture_back_clicked, NULL);
+    s_capture_title = make_label(s_capture, &lv_font_montserrat_28, COL_ACCENT, "");
+    lv_obj_set_pos(s_capture_title, 82, 19);
+
+    s_capture_filter[0] =
+        make_button(s_capture, MARGIN, 76, 225, 56, "All frames", COL_LINE, capture_filter_clicked, (void *)0);
+    s_capture_filter[1] = make_button(s_capture, MARGIN + 235, 76, 225, 56, "Management only", COL_LINE,
+                                      capture_filter_clicked, (void *)1);
+
+    s_capture_time = make_tile(s_capture, MARGIN, 146, 225, "Time");
+    s_capture_size = make_tile(s_capture, MARGIN + 235, 146, 225, "File size");
+    s_capture_frames = make_tile(s_capture, MARGIN, 240, 225, "Frames");
+    s_capture_lost = make_tile(s_capture, MARGIN + 235, 240, 225, "Lost, card too slow");
+    s_capture_types = make_label(s_capture, &lv_font_montserrat_14, COL_DIM, "");
+    lv_obj_set_pos(s_capture_types, MARGIN + 4, 338);
+
+    lv_obj_t *panel = make_panel(s_capture, MARGIN, 372, CONTENT_W, 110);
+    s_capture_status = make_label(panel, &lv_font_montserrat_16, COL_TEXT, "");
+    lv_obj_set_pos(s_capture_status, 14, 14);
+    lv_obj_set_width(s_capture_status, CONTENT_W - 28);
+
+    s_capture_button =
+        make_button(s_capture, MARGIN, 496, CONTENT_W, 80, "Start", COL_ACCENT, capture_button_clicked, NULL);
+    lv_obj_set_style_text_font(lv_obj_get_child(s_capture_button, 0), &lv_font_montserrat_28, 0);
+
+    lv_obj_t *note = make_label(s_capture, &lv_font_montserrat_14, COL_DIM,
+                                "Open the file with Wireshark.\n\n"
+                                "The radio decodes transmissions that are 20 MHz wide. On 5 GHz most data is sent with 80 MHz "
+                                "and will be missing; management and most control frames are 20 MHz wide.\n\n"
+                                "Data of protected networks stays encrypted.");
+    lv_obj_set_pos(note, MARGIN + 4, 596);
+    lv_obj_set_width(note, CONTENT_W - 8);
 }
 
 /* ---- Entry points ---- */
@@ -509,9 +693,11 @@ void ui_create(void)
     lv_obj_add_flag(s_controls, LV_OBJ_FLAG_HIDDEN);
     make_button(s_controls, 0, 0, 64, 56, LV_SYMBOL_LEFT, COL_LINE, step_clicked, (void *)(intptr_t)-1);
     make_button(s_controls, 76, 0, 64, 56, LV_SYMBOL_RIGHT, COL_LINE, step_clicked, (void *)(intptr_t)1);
-    make_button(s_controls, 152, 0, 280, 56, "Who is using it?", COL_ACCENT, open_clicked, NULL);
+    make_button(s_controls, 152, 0, 168, 56, "Who is using it?", COL_ACCENT, open_clicked, NULL);
+    make_button(s_controls, 332, 0, 100, 56, "Record", COL_LINE, capture_open_clicked, NULL);
 
     create_detail(scr);
+    create_capture(scr);
 }
 
 void ui_refresh(void)
@@ -521,7 +707,9 @@ void ui_refresh(void)
     }
     analyzer_snapshot(&s_snap);
 
-    if (lv_obj_has_flag(s_detail, LV_OBJ_FLAG_HIDDEN)) {
+    if (!lv_obj_has_flag(s_capture, LV_OBJ_FLAG_HIDDEN)) {
+        show_capture();
+    } else if (lv_obj_has_flag(s_detail, LV_OBJ_FLAG_HIDDEN)) {
         if (s_snap.sweeps) {
             lv_label_set_text_fmt(s_sweeps, "Sweep %d", (int)s_snap.sweeps);
         }
