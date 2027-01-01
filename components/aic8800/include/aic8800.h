@@ -1,0 +1,70 @@
+// SPDX-License-Identifier: Apache-2.0
+// AIC8800D40/D80 over SDIO for ESP32-P4: bring-up, channel survey and monitor mode.
+#pragma once
+
+#include <stdbool.h>
+#include <stddef.h>
+#include <stdint.h>
+
+#include "esp_err.h"
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+// Resets the chip, loads the firmware and starts the driver. Blocks for up to 20 s.
+esp_err_t aic8800_init(void);
+
+// Channels the driver may use, in MHz. Returns the number written to freqs.
+size_t aic8800_channels(uint16_t *freqs, size_t max);
+
+typedef struct {
+    uint16_t freq;     // MHz
+    uint32_t time_ms;  // how long the radio listened
+    uint32_t busy_ms;  // how long the channel was sensed busy
+    int8_t noise_dbm;  // 0 if the firmware did not report it
+} aic8800_survey_t;
+
+typedef struct {
+    uint8_t bssid[6];
+    char ssid[33];     // empty for a hidden network
+    uint16_t freq;     // MHz
+    int8_t rssi;       // dBm
+} aic8800_ap_t;
+
+// Listens on one channel without transmitting and returns the firmware's air time counters.
+// Takes about 150 ms. Not possible while the monitor runs (ESP_ERR_INVALID_STATE).
+// aps may be NULL; *ap_count is the array size on input and the number found on output.
+esp_err_t aic8800_survey(uint16_t freq, aic8800_survey_t *out, aic8800_ap_t *aps, size_t *ap_count);
+
+typedef enum {
+    AIC8800_PHY_LEGACY, // 802.11b/a/g
+    AIC8800_PHY_HT,     // Wi-Fi 4
+    AIC8800_PHY_VHT,    // Wi-Fi 5
+    AIC8800_PHY_HE,     // Wi-Fi 6
+} aic8800_phy_t;
+
+typedef struct {
+    const uint8_t *data;   // 802.11 frame, valid only during the callback
+    uint16_t len;
+    uint16_t freq;         // MHz
+    int8_t rssi;           // dBm
+    uint64_t tsf_us;       // receive time in microseconds, chip clock
+    aic8800_phy_t phy;
+    uint8_t mcs;
+    uint8_t nss;
+    uint8_t bw_mhz;
+    bool new_ppdu;         // false for the later frames of an aggregate, which share one preamble
+    uint16_t rate_100kbps; // PHY rate in units of 100 kbit/s, 0 if unknown
+} aic8800_frame_t;
+
+// Runs in the driver's receive task: be quick and do not call the driver.
+typedef void (*aic8800_frame_cb_t)(const aic8800_frame_t *frame, void *arg);
+
+esp_err_t aic8800_monitor_start(uint16_t freq, aic8800_frame_cb_t cb, void *arg);
+esp_err_t aic8800_monitor_set_channel(uint16_t freq);
+esp_err_t aic8800_monitor_stop(void);
+
+#ifdef __cplusplus
+}
+#endif

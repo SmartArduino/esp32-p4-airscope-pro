@@ -1,0 +1,55 @@
+menu "AIC8800 Wi-Fi (SDIO, open driver)"
+
+    config AIC8800_PIN_CLK
+        int "SDIO CLK GPIO"
+        default 18
+
+    config AIC8800_PIN_CMD
+        int "SDIO CMD GPIO"
+        default 19
+
+    config AIC8800_PIN_D0
+        int "SDIO D0 GPIO"
+        default 14
+
+    config AIC8800_PIN_D1
+        int "SDIO D1 GPIO"
+        default 15
+
+    config AIC8800_PIN_D2
+        int "SDIO D2 GPIO"
+        default 16
+
+    config AIC8800_PIN_D3
+        int "SDIO D3 GPIO"
+        default 17
+
+    config AIC8800_PIN_PWR_EN
+        int "Chip enable (PWR_EN) GPIO, active high"
+        default 54
+
+    config AIC8800_SDIO_FREQ_KHZ
+        int "SDIO clock in kHz"
+        range 400 50000
+        default 40000
+        help
+            The sampling phase is tuned at start-up. If this clock is not reliable, 20 MHz is used.
+
+    config AIC8800_RX_BUF_COUNT
+        int "SDIO RX buffers (2 KB each, internal RAM)"
+        range 16 64
+        default 40
+
+    config AIC8800_TASK_CORE
+        int "CPU core for all driver tasks"
+        range 0 1
+        default 0
+        help
+            The vendor code assumes a single-core scheduler (it suspends and deletes tasks by
+            priority), so every driver task is pinned to one core.
+
+    config AIC8800_LOG_INFO
+        bool "Print the driver's info log"
+        default n
+
+endmenu

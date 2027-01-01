@@ -1,0 +1,314 @@
+diff --git a/platform/fmac/aic_fw_port.c b/platform/fmac/aic_fw_port.c
+--- a/platform/fmac/aic_fw_port.c
++++ b/platform/fmac/aic_fw_port.c
+@@ -65,6 +65,7 @@
+ #define fmacfw_8800d80_u02      fmacfwbt_8800d80_u02
+ #else
+ #include "fw/fmacfw_8800d80_u02.h"
++#include "fw/fmacfw_8800d80_h_u02.h" /* [PLATFORM] the loader picks the variant by chip id at run time */
+ #endif
+ #if defined(CONFIG_WIFI_MODE_RFTEST)
+ #if defined(CONFIG_USB_SUPPORT)
+@@ -274,6 +275,8 @@
+         return NULL;
+     case FMACFW_8800D80_U02:
+         return (void *)fmacfw_8800d80_u02;
++    case FMACFW_8800D80_H_U02: /* [PLATFORM] */
++        return (void *)fmacfw_8800d80_h_u02;
+ #if defined(CONFIG_WIFI_MODE_RFTEST)
+     case FMACFW_RF_8800D80_U02:
+ #if defined(CONFIG_USB_SUPPORT)
+@@ -512,6 +515,8 @@
+         return 0;
+     case FMACFW_8800D80_U02:
+         return sizeof(fmacfw_8800d80_u02);
++    case FMACFW_8800D80_H_U02: /* [PLATFORM] */
++        return sizeof(fmacfw_8800d80_h_u02);
+ #if defined(CONFIG_WIFI_MODE_RFTEST)
+     case FMACFW_RF_8800D80_U02:
+ #if defined(CONFIG_USB_SUPPORT)
+diff --git a/platform/fmac/userconfig.c b/platform/fmac/userconfig.c
+--- a/platform/fmac/userconfig.c
++++ b/platform/fmac/userconfig.c
+@@ -221,7 +221,7 @@
+ const uint8_t aic_wifi_patch_enable = 1;
+ const aic_wifi_patch_entry_t aic_wifi_patch_tbl[] = {
+     {0x01c, 30000},  /* scan_active_duration  (thresh_param + 0x10), 30ms */
+-    {0x020, 100000}, /* scan_passive_duration (thresh_param + 0x14), 100ms */
++    {0x020, 120000}, /* [PLATFORM] scan_passive_duration, 120ms: longer than one 102.4 ms beacon interval */
+ 
+     /* rf_cal_cfg 校准档位 mask —— 仅 D80N/D40N/M40N 适用, 单独门控:
+      *   dpd 16bit/组 (2 band × 3 速率组), 0x1FFF = 只校准模拟档 0~12, bypass 13~15;
+diff --git a/platform/netif/netif_port.c b/platform/netif/netif_port.c
+--- a/platform/netif/netif_port.c
++++ b/platform/netif/netif_port.c
+@@ -18,6 +18,11 @@
+ #include "lwip/pbuf.h"
+ #include "lwip/tcpip.h"
+ #include "lwip/init.h"
++/* [PLATFORM] not pulled in by the headers above in ESP-IDF's lwIP */
++#include "lwip/netifapi.h"
++#include "lwip/etharp.h"
++#include "lwip/dhcp.h"
++#include "esp_netif.h"
+ 
+ /* host layer byte-order / inet utilities (aic_sock.c) */
+ extern int aic_inet_aton(const char *cp, void *addr);
+@@ -32,7 +37,6 @@
+ 
+ /* net_if buffer */
+ #define NET_HEAD_OFFSET         (14)
+-#define ERR_OK                  (0)
+ 
+ 
+ #if NET_IF_UAP_NCPYBUF
+@@ -657,7 +661,7 @@
+         return;
+     }
+     nif = netif_from_handle(net_if);
+-    netif_set_up(nif);
++    netifapi_netif_set_up(nif); /* [PLATFORM] not in the lwIP task */
+ }
+ 
+ /**
+@@ -676,7 +680,7 @@
+     if (net_if == NULL) {
+         for (i = 0; i < PLAT_NETIF_POOL_SIZE; i++) {
+             if (s_netif_pool[i].output != NULL)
+-                netif_set_down(&s_netif_pool[i]);
++                netifapi_netif_set_down(&s_netif_pool[i]); /* [PLATFORM] */
+         }
+         return;
+     }
+@@ -686,7 +690,7 @@
+         return;
+     }
+     nif = netif_from_handle(net_if);
+-    netif_set_down(nif);
++    netifapi_netif_set_down(nif); /* [PLATFORM] */
+ }
+ 
+ /**
+@@ -702,7 +706,7 @@
+         DBG_NETAL_ERR("%s: handle %p not in pool\r\n", __func__, net_if);
+         return;
+     }
+-    netif_set_default(netif_from_handle(net_if));
++    netifapi_netif_set_default(netif_from_handle(net_if)); /* [PLATFORM] */
+ }
+ 
+ /**
+@@ -734,7 +738,7 @@
+     netif_ip.addr = ip;
+     netif_mask.addr = mask;
+     netif_gw.addr = gw;
+-    netif_set_addr(nif, &netif_ip, &netif_mask, &netif_gw);
++    netifapi_netif_set_addr(nif, &netif_ip, &netif_mask, &netif_gw); /* [PLATFORM] */
+ }
+ 
+ /**
+@@ -772,11 +776,11 @@
+     }
+ 
+     if(ip)
+-        *ip = net_if->ip_addr.addr;
++        *ip = netif_ip4_addr(net_if)->addr; /* [PLATFORM] dual-stack ip_addr_t */
+     if(mask)
+-        *mask = net_if->netmask.addr;
++        *mask = netif_ip4_netmask(net_if)->addr;
+     if(gw)
+-        *gw = net_if->gw.addr;
++        *gw = netif_ip4_gw(net_if)->addr;
+ 
+     return 0;
+ }
+@@ -888,7 +892,7 @@
+     net_if->flags = NETIF_FLAG_BROADCAST | NETIF_FLAG_ETHARP | NETIF_FLAG_LINK_UP | NETIF_FLAG_IGMP;
+     net_if->hwaddr_len = ETHARP_HWADDR_LEN;
+     net_if->mtu = 1500;
+-    net_if->linkoutput = __aicwf_net_if_output;
++    net_if->linkoutput = (netif_linkoutput_fn)__aicwf_net_if_output; /* [PLATFORM] cast: net_if_t is void * */
+ 
+     /* [BUGFIX] MAC 单一来源为 fhost_vif->mac_addr (由启动路径
+      * set_mac 写入: STA=base, AP/P2P=base+vif_idx), 此处仅镜像同步到
+@@ -948,8 +952,8 @@
+         if (nif->output != NULL) {
+             DBG_NETAL_INF("%s: remove netif %c%c%d\n", __func__,
+                           nif->name[0], nif->name[1], nif->num);
+-            netif_set_down(nif);
+-            netif_remove(nif);
++            netifapi_netif_set_down(nif); /* [PLATFORM] */
++            netifapi_netif_remove(nif);
+         }
+         /* 槽位回池: netif_remove 不清 output, 需整体清零以恢复可分配 */
+         memset(nif, 0, sizeof(struct netif));
+@@ -2107,7 +2111,8 @@
+  */
+ void aicwf_net_if_plat_init(void)
+ {
+-    tcpip_init(aicwf_tcpip_init_done, NULL);
++    ESP_ERROR_CHECK(esp_netif_init()); /* [PLATFORM] starts lwIP once for the whole application */
++    aicwf_tcpip_init_done(NULL);
+ }
+ 
+ /**
+@@ -2172,6 +2177,9 @@
+ //-------------------------------------------------------------------
+ // 系统函数包装（host 闭源库 / wpa_supplicant 引用）
+ //-------------------------------------------------------------------
++/* [PLATFORM] lwIP has these names as macros */
++#undef htons
++#undef inet_aton
+ /**
+  * @brief htons() 包装 — wpa_supplicant 预编译代码引用
+  *
+diff --git a/platform/rtos/rtos_freertos.c b/platform/rtos/rtos_freertos.c
+--- a/platform/rtos/rtos_freertos.c
++++ b/platform/rtos/rtos_freertos.c
+@@ -10,18 +10,28 @@
+  */
+ #include <string.h>
+ #include <stdlib.h>
++#include <time.h>
++/* [PLATFORM] ESP-IDF paths; before the driver headers, which define pdTRUE/BIT if missing */
++#include "freertos/FreeRTOS.h"
++#include "freertos/semphr.h"
++#include "freertos/task.h"
++#include "freertos/timers.h"
++#include "freertos/event_groups.h"
++#include "freertos/queue.h"
++#include "esp_random.h"
++#include "esp_rom_sys.h"
++#include "sdkconfig.h"
+ #include "rtos_port.h"
+ #include "aic_log.h"
+ #include "aic_assert.h"
+ #include "netif_port.h"
+ 
+-#include "FreeRTOS_POSIX/time.h"
+-#include "FreeRTOS.h"
+-#include "semphr.h"
+-#include "task.h"
+-#include "timers.h"
+-#include "event_groups.h"
+-#include "queue.h"
++/* [PLATFORM] ESP-IDF takes the stack size in bytes, the driver passes words. All tasks go to one
++ * core because the vendor code relies on priorities for mutual exclusion during shutdown. */
++#define AIC_TASK_CREATE(func, name, words, params, prio, handle) \
++    xTaskCreatePinnedToCore(func, name, (uint32_t)(words) * 4, params, prio, handle, CONFIG_AIC8800_TASK_CORE)
++
++static portMUX_TYPE aic_critical_mux = portMUX_INITIALIZER_UNLOCKED; /* [PLATFORM] */
+ 
+ /* Forward declarations for static functions used before definition */
+ rtos_task_handle aicwf_rtos_get_current_task(void);
+@@ -553,14 +563,13 @@
+     vTaskDelay(ticks);
+ }
+ 
+-extern void udelay(uint32_t usec);
+ /**
+  * @brief 微秒级延时
+  * @param us 延时的微秒数
+  */
+ void aicwf_rtos_udelay(unsigned int us)
+ {
+-    udelay(us);
++    esp_rom_delay_us(us); /* [PLATFORM] */
+ }
+ 
+ /**
+@@ -1084,7 +1093,7 @@
+     }
+ #endif
+ 
+-    res = xTaskCreate(func, name, stack_depth, params, prio, &handle);
++    res = AIC_TASK_CREATE(func, name, stack_depth, params, prio, &handle); /* [PLATFORM] */
+     if (res != pdPASS)
+     {
+         return -3;
+@@ -1139,7 +1148,7 @@
+     }
+ #endif
+ 
+-    res = xTaskCreate(func, name, stack_depth, params, prio, &handle);
++    res = AIC_TASK_CREATE(func, name, stack_depth, params, prio, &handle); /* [PLATFORM] */
+     if (res != pdPASS)
+     {
+         return -3;
+@@ -1991,7 +2000,8 @@
+  */
+ uint32_t aicwf_rtos_critical_enter(void)
+ {
+-    return (uint32_t)taskENTER_CRITICAL_FROM_ISR();
++    portENTER_CRITICAL_SAFE(&aic_critical_mux); /* [PLATFORM] dual core: needs a spinlock */
++    return 0;
+ }
+ 
+ /**
+@@ -2001,7 +2011,8 @@
+  */
+ void aicwf_rtos_critical_exit(uint32_t level)
+ {
+-    taskEXIT_CRITICAL_FROM_ISR((UBaseType_t)level);
++    (void)level;
++    portEXIT_CRITICAL_SAFE(&aic_critical_mux); /* [PLATFORM] */
+ }
+ 
+ /**
+@@ -2130,8 +2141,7 @@
+ uint8_t aicwf_random_byte(void)
+ {
+     #if defined(CONFIG_MBEDTLS_V3)
+-    int min = 0, max = 255;
+-    return rand() % (max - min + 1) + min;
++    return (uint8_t)esp_random(); /* [PLATFORM] */
+     #else
+     return 0;
+     #endif
+diff --git a/platform/wifi/wifi_port.c b/platform/wifi/wifi_port.c
+--- a/platform/wifi/wifi_port.c
++++ b/platform/wifi/wifi_port.c
+@@ -123,33 +123,7 @@
+     return 0;
+ }
+ 
+-/**
+- * @brief 不区分大小写的字符串比较
+- * @param s1 第一个字符串
+- * @param s2 第二个字符串
+- * @param n  最多比较的字符数
+- * @return 0=相等, 正数=s1大于s2, 负数=s1小于s2
+- */
+-int strncasecmp(const char *s1, const char *s2, size_t n)
+-{
+-    int c1, c2;
+-    while (n > 0) {
+-        c1 = *((unsigned char *)(s1++));
+-        if (c1 >= 'A' && c1 <= 'Z')
+-            c1 = c1 + ('a' - 'A');
+-        c2 = *((unsigned char *)(s2++));
+-        if (c2 >= 'A' && c2 <= 'Z')
+-            c2 = c2 + ('a' - 'A');
+-        if (c1 != c2) {
+-            return (c1 - c2);
+-        }
+-        if (c1 == '\0') {
+-            return 0;
+-        }
+-        --n;
+-    }
+-    return 0;
+-}
++/* [PLATFORM] strncasecmp() removed: newlib has it */
+ 
+ /**
+  * @brief 获取WiFi初始化状态
+@@ -268,7 +242,7 @@
+  */
+ void aic_get_acs_noise(unsigned char * fix,signed char *n24g,signed char *n5g)
+ {
+-    *fix = 1;
++    *fix = 0; /* [PLATFORM] report the noise floor the chip measured */
+     *n24g = -89;
+     *n5g = -92;
+ }

@@ -1,0 +1,6 @@
+[submodule "aic8800_rtos_driver"]
+	path = components/aic8800/vendor
+	url = https://gitee.com/btd-405/aic8800_rtos_driver.git
+[submodule "ESPP4-A"]
+	path = third_party/ESPP4-A
+	url = https://github.com/SmartArduino/ESPP4-A
