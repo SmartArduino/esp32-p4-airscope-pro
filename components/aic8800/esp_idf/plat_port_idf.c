@@ -82,6 +82,7 @@ void aicwf_platform_pwr_wifi_pin_disable(void)
 
 void aicwf_bus_predeinit(void)
 {
+    aic8800_going_down();
     aic_sdio_host_predeinit();
 }
 
@@ -92,8 +93,16 @@ void aicwf_chip_reset(void)
     aicwf_platform_pwr_wifi_pin_enable();
 }
 
+static volatile bool s_failed;
+
+bool aic8800_failed(void)
+{
+    return s_failed;
+}
+
 int aicwf_bus_reset(void)
 {
+    s_failed = false; // what went wrong before or during the shutdown does not matter any more
     return aic8800_bus_probe() == ESP_OK ? aicwf_sdio_drv_register() : -1;
 }
 
@@ -130,15 +139,20 @@ void aicwf_hal_switchPP(uint8_t lvl)
 void aicwf_driver_unexcepted(unsigned int evt)
 {
     switch (evt) {
-    case 0x04: // repeated bus errors; the vendor code halts here, a restart at a lower clock can recover
-        aic8800_bus_slow_down();
-        // fall through
+    case 0x04: // bus errors; the vendor code halts here, a restart at a lower clock can recover
     case 0x01:
     case 0x02:
     case 0x40:
     case 0x80:
     case 0x100:
+        if (aicwf_wifi_dev.wifi_drive_op) {
+            s_failed = true; // the driver task is busy with a start and takes no request; aic8800_idf.c tries again
+            break;
+        }
         ESP_LOGE(TAG, "driver error 0x%x, restarting the chip", evt);
+        if (evt == 0x04) {
+            aic8800_bus_slow_down();
+        }
         wifi_driver_action(AIC_DRIVER_REBOOT_RESET);
         break;
     case 0x20:

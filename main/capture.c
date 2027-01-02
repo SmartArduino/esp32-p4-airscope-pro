@@ -356,8 +356,8 @@ static capture_result_t record(void)
     if (err != CAPTURE_OK) {
         return err;
     }
-    esp_err_t radio = aic8800_monitor_start(s_freq, s_management_only ? AIC8800_FILTER_MANAGEMENT : AIC8800_FILTER_ALL,
-                                            on_frame, NULL);
+    aic8800_filter_t filter = s_management_only ? AIC8800_FILTER_MANAGEMENT : AIC8800_FILTER_ALL;
+    esp_err_t radio = aic8800_monitor_start(s_freq, filter, on_frame, NULL);
     if (radio != ESP_OK) {
         ESP_LOGE(TAG, "monitor: %s", esp_err_to_name(radio));
         return CAPTURE_RADIO_FAILED;
@@ -374,13 +374,19 @@ static capture_result_t record(void)
             ulTaskNotifyTake(pdTRUE, pdMS_TO_TICKS(PUBLISH_US / 1000));
         }
         int64_t now = esp_timer_get_time();
-        bool sync = now - last_sync >= SYNC_US;
-        err = write_next(sync ? WRITE_SECTORS : WRITE_BLOCKS, &more);
-        if (sync && err == CAPTURE_OK) {
-            if (fsync(s_fd) != 0) {
-                err = CAPTURE_WRITE_FAILED;
+        if (!aic8800_monitor_running()) {
+            /* The radio is restarting and sets up the SD controller again, so leave the card alone until it is back */
+            aic8800_monitor_start(s_freq, filter, on_frame, NULL);
+            more = false;
+        } else {
+            bool sync = now - last_sync >= SYNC_US;
+            err = write_next(sync ? WRITE_SECTORS : WRITE_BLOCKS, &more);
+            if (sync && err == CAPTURE_OK) {
+                if (fsync(s_fd) != 0) {
+                    err = CAPTURE_WRITE_FAILED;
+                }
+                last_sync = now;
             }
-            last_sync = now;
         }
         if (now - last_publish >= PUBLISH_US) {
             publish(start);

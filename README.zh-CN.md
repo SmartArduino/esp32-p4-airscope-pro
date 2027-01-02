@@ -69,8 +69,13 @@ idf.py -p COM3 flash monitor
 [`components/aic8800`](components/aic8800) 让开源 AIC8800 RTOS 驱动跑在 ESP-IDF 上，也可以用于其他工程。
 接口见 [`include/aic8800.h`](components/aic8800/include/aic8800.h)：初始化、信道测量、监听。
 
+P4-A 上的 Wi-Fi 芯片是 AIC8800D40LN，属于 D80N 系列。组件只带这个系列的固件：D40N、D40LN、D40WN、D80N、D80LN、D80WN
+（SDIO ID 为 `c8a1:9081` 到 `c8a1:9086`）。遇到其他 AIC8800 芯片会拒绝启动，并在日志里给出它的 ID。
+
+出现严重错误时，驱动会自动重启芯片，需要几秒；正在进行的抓包会接着写进同一个文件。如果是 SDIO 总线出错，时钟会从 40 MHz 降到 20 MHz。
+
 TF 卡和 Wi-Fi 芯片共用一个 SDMMC 控制器。挂载或卸载卡之前要调用 `aic8800_bus_hold()`，之后调用
-`aic8800_bus_release()`；平时读写文件不用管。
+`aic8800_bus_release()`；平时读写文件不用管，但驱动重启芯片时要先暂停读写。
 
 | 路径 | 内容 |
 |---|---|
@@ -88,9 +93,9 @@ TF 卡和 Wi-Fi 芯片共用一个 SDMMC 控制器。挂载或卸载卡之前要
 
 ## 首次上板要核对
 
-1. 串口出现 `SDIO xxxx:xxxx`，且频率为 40000 kHz；`sampling phases` 一行至少有一个 1。
+1. 串口出现 `SDIO c8a1:9085 … 40000 kHz`。显示 20000 kHz 也能用，但说明总线在 40 MHz 下有问题。
 2. 出现 `ready after … ms, … KB internal RAM left`，说明固件已加载、驱动已启动；剩余内存不应接近 0。
-3. 总览每 5 秒左右完成一轮，没有持续出现 `channel N: …` 警告。
+3. 总览每 5 秒左右完成一轮，没有持续出现 `channel N: …` 警告，也没有出现 `restarting the chip`。
 4. 速率表：停在 5 GHz 信道，信标应按 6 Mbps 计时。驱动代码里有两份不同的速率编号，需要实测确认用对了。
 5. 用手机在同一信道跑流量，该手机的占用时间应明显上升。
 6. 在繁忙的信道抓包一分钟，用 Wireshark 打开：信标里能看到网络名，没有成片的 Malformed Packet。

@@ -33,7 +33,8 @@ menu "AIC8800 Wi-Fi (SDIO, open driver)"
         range 400 50000
         default 40000
         help
-            The sampling phase is tuned at start-up. If this clock is not reliable, 20 MHz is used.
+            The clock is tested at start-up. If it is not reliable, or a transfer fails later, 20 MHz
+            is used.
 
     config AIC8800_RX_BUF_COUNT
         int "SDIO RX buffers (2 KB each, internal RAM)"

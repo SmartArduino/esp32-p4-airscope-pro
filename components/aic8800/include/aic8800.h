@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
-// AIC8800D40/D80 over SDIO for ESP32-P4: bring-up, channel survey and monitor mode.
+// AIC8800D40N/D80N over SDIO for ESP32-P4: bring-up, channel survey and monitor mode.
 #pragma once
 
 #include <stdbool.h>
@@ -12,7 +12,7 @@
 extern "C" {
 #endif
 
-// Resets the chip, loads the firmware and starts the driver. Blocks for up to 20 s.
+// Resets the chip, loads the firmware and starts the driver. Blocks for up to 40 s.
 esp_err_t aic8800_init(void);
 
 // Channels the driver may use, in MHz. Returns the number written to freqs.
@@ -70,13 +70,16 @@ typedef enum {
 // Runs in the driver's receive task: be quick and do not call the driver.
 typedef void (*aic8800_frame_cb_t)(const aic8800_frame_t *frame, void *arg);
 
+// After a serious error the driver restarts the chip, which takes some seconds and ends the monitor.
+// Requests return ESP_ERR_INVALID_STATE in the meantime.
 esp_err_t aic8800_monitor_start(uint16_t freq, aic8800_filter_t filter, aic8800_frame_cb_t cb, void *arg);
 esp_err_t aic8800_monitor_set_channel(uint16_t freq);
+bool aic8800_monitor_running(void);
 esp_err_t aic8800_monitor_stop(void);
 
 // Keeps the driver off the SDMMC controller until released. The TF card uses the other slot of the
-// same controller. Reading and writing it is safe at any time, but mounting and unmounting
-// reconfigure the controller without regard to transfers that run on this slot.
+// same controller. Mounting and unmounting it reconfigure the controller without regard to transfers
+// that run on this slot. Reading and writing it is safe, except while the driver restarts the chip.
 void aic8800_bus_hold(void);
 void aic8800_bus_release(void);
 

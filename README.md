@@ -45,7 +45,7 @@ Each frame is stored with its channel, signal, data rate or MCS, guard interval 
 
 ## Hardware
 
-The [ESPP4-A dev board](https://github.com/SmartArduino/ESPP4-A) (ESP32-P4 DevKit v1.1) with its 4.96" touch screen, and a USB-C cable. A TF card for recording. The ESPP4-A module contains the ESP32-P4 and an AIC8800D40 dual-band Wi-Fi chip.
+The [ESPP4-A dev board](https://github.com/SmartArduino/ESPP4-A) (ESP32-P4 DevKit v1.1) with its 4.96" touch screen, and a USB-C cable. A TF card for recording. The ESPP4-A module contains the ESP32-P4 and an AIC8800D40LN dual-band Wi-Fi chip.
 
 ## Build and flash
 
@@ -66,7 +66,11 @@ Flashing replaces the program on the board. It does not touch the eFuses.
 
 [`components/aic8800`](components/aic8800) runs the open AIC8800 RTOS driver on ESP-IDF and works in other projects too. The API is in [`include/aic8800.h`](components/aic8800/include/aic8800.h): initialization, channel survey and monitor mode.
 
-The TF card and the Wi-Fi chip share one SDMMC controller. Call `aic8800_bus_hold()` before you mount or unmount the card and `aic8800_bus_release()` after it. Reading and writing files needs no such care.
+It contains the firmware for the D80N family only: D40N, D40LN, D40WN, D80N, D80LN and D80WN (SDIO IDs `c8a1:9081` to `c8a1:9086`). Any other AIC8800 chip is refused, and the log shows its ID.
+
+After a serious error the driver restarts the chip by itself, which takes some seconds. A recording continues in the same file. If the error was on the SDIO bus, the clock drops from 40 to 20 MHz.
+
+The TF card and the Wi-Fi chip share one SDMMC controller. Call `aic8800_bus_hold()` before you mount or unmount the card and `aic8800_bus_release()` after it. Reading and writing files needs no such care, but pause it while the driver restarts the chip.
 
 | Path | Content |
 | --- | --- |
@@ -86,9 +90,9 @@ Do not add `p4_wireless` from the ESPP4-A package to the same firmware. Both dri
 
 Check these in order, and include the serial log in reports:
 
-1. `SDIO xxxx:xxxx … 40000 kHz` appears, and the `sampling phases` line contains at least one 1.
+1. `SDIO c8a1:9085 … 40000 kHz` appears. With 20000 kHz it works too, but then the bus had a problem at 40 MHz.
 2. `ready after … ms, … KB internal RAM left` appears, and the memory is not close to 0.
-3. The sweep counter goes up about every 5 seconds, without constant `channel N: …` warnings.
+3. The sweep counter goes up about every 5 seconds, without constant `channel N: …` warnings, and `restarting the chip` does not appear.
 4. On a 5 GHz channel, beacons are counted at 6 Mbit/s. The driver contains two different tables for the legacy rates, so this needs a check.
 5. Run a speed test on a phone on the same channel. Its air time should rise clearly.
 6. Record a busy channel for a minute and open the file in Wireshark. Beacons must show the network names, and there should be no malformed packets. Then return to the overview: the sweep must go on, which shows that unmounting the card did not disturb the radio.

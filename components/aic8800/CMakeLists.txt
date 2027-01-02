@@ -15,12 +15,12 @@ if(NOT CMAKE_BUILD_EARLY_EXPANSION)
 endif()
 
 set(aic_vendor_srcs
-    "${patched}/platform/fmac/aic_fw_port.c"
     "${patched}/platform/fmac/userconfig.c"
     "${patched}/platform/netif/netif_port.c"
     "${patched}/platform/rtos/rtos_freertos.c"
     "${patched}/platform/wifi/wifi_port.c"
     "${vendor}/platform/fmac/aic_chip_desc_port.c"
+    "${vendor}/platform/fmac/aic_fw_port.c"
     "${vendor}/platform/wifi/wifi_port_ap.c"
     "${vendor}/platform/wifi/wifi_port_sta.c"
     "${vendor}/platform/wifi/wifi_port_mon.c"
@@ -47,7 +47,7 @@ if(CMAKE_BUILD_EARLY_EXPANSION)
     return()
 endif()
 
-# Same macros as aic_cfg.mk with AIC_CHIP_MODEL=D80, SDIO, P2P=0, BT=0, RX_NOCOPY=1
+# Same macros as aic_cfg.mk with AIC_CHIP_MODEL=D80N_U02C, SDIO, P2P=0, BT=0, RX_NOCOPY=1
 set(aic_common_defs CONFIG_SDIO_SUPPORT CONFIG_NO_WPA_MSG CONFIG_RX_NOCOPY PLATFORM_NO_FILE)
 # Aligns the driver's receive buffers for DMA, so they are filled without a bounce copy
 list(APPEND aic_common_defs SYS_CACHE_LINE_SIZE=${CONFIG_CACHE_L2_CACHE_LINE_SIZE})
@@ -91,7 +91,7 @@ target_compile_options(aic8800_crypto PRIVATE -std=gnu99 -w)
 
 # ---- platform ----
 target_compile_definitions(${COMPONENT_LIB} PRIVATE ${aic_common_defs} SYS_SOCK_DEFINE
-    CONFIG_AIC8800D80 USE_5G CONFIG_LOAD_FW=2)
+    CONFIG_AIC8800D80N CONFIG_AIC8800D80N_U02C USE_5G CONFIG_LOAD_FW=2)
 target_compile_options(${COMPONENT_LIB} PRIVATE -fsigned-char)
 set_source_files_properties(${aic_vendor_srcs} PROPERTIES COMPILE_OPTIONS
     "-w;-Wno-error;-Wno-incompatible-pointer-types;-Wno-int-conversion;-Wno-implicit-function-declaration")

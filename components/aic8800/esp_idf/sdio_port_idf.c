@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 // ESP-IDF implementation of port/inc/sdio_port.h for ESP32-P4 SDMMC slot 1.
-// Register sequences follow the vendor reference platform/hal/sdio_port.c (D80 / SDIO v3 path).
+// Register sequences follow the vendor reference platform/hal/sdio_port.c (D80N / SDIO v3 path).
 #include <errno.h>
 #include <string.h>
 
@@ -10,11 +10,13 @@
 #include "esp_heap_caps.h"
 #include "esp_log.h"
 #include "esp_memory_utils.h"
+#include "esp_private/periph_ctrl.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/semphr.h"
 #include "freertos/task.h"
 #include "sdkconfig.h"
 #include "sdmmc_cmd.h"
+#include "soc/hp_sys_clkrst_struct.h"
 
 #include "aic8800.h"
 #include "aic8800_idf.h"
@@ -29,6 +31,7 @@
 #define TAG "aic8800_sdio"
 
 #define SLOT            SDMMC_HOST_SLOT_1
+#define OTHER_SLOT      SDMMC_HOST_SLOT_0
 #define FN1             1
 #define BLOCK           SDIOWIFI_FUNC_BLOCKSIZE
 #define DMA_ALIGN       CONFIG_CACHE_L2_CACHE_LINE_SIZE
@@ -47,7 +50,8 @@
 #define CCCR_SPEED_EHS  BIT(1)
 
 #define SAFE_KHZ        20000
-#define TEST_LEN        64
+#define FAST_PHASE      SDMMC_DELAY_PHASE_1
+#define TEST_LEN        16
 
 // Driver contract globals
 uint16_t g_runtime_chipid = AICWF_CHIPID_UNMATCHED;
@@ -64,6 +68,7 @@ unsigned char aicwifi_sdio_rx_recheck; // the level check in sdmmc_io_wait_int()
 static sdmmc_card_t s_card;
 static bool s_card_ready;
 static int s_max_khz = CONFIG_AIC8800_SDIO_FREQ_KHZ;
+static sdmmc_delay_phase_t s_phase = SDMMC_DELAY_PHASE_0;
 static uint32_t s_cis_addr;
 static uint8_t *s_bounce;
 static uint8_t *s_rx_pool;
@@ -103,13 +108,17 @@ void aic8800_bus_hold(void)
 
 void aic8800_bus_release(void)
 {
+    sdmmc_host_set_input_delay(OTHER_SLOT, s_phase); // unmounting the card has cleared it, see set_phase()
     bus_unlock();
 }
 
-static void count_result(int err)
+static void count_result(esp_err_t err)
 {
-    if (!err) {
+    if (err == ESP_OK) {
         sdio_dev.wr_fail = 0;
+    } else if (err == ESP_ERR_INVALID_CRC && s_card.max_freq_khz > SAFE_KHZ) {
+        // The position in the chip's FIFO is lost, and the chip may stop answering. Do not wait for more.
+        aicwf_driver_unexcepted(0x04);
     } else if (++sdio_dev.wr_fail == 16) { // once; the restart clears the counter
         aicwf_driver_unexcepted(0x04);
     }
@@ -450,15 +459,25 @@ static esp_err_t cis_find_ids(uint32_t ptr_reg, uint16_t *vid, uint16_t *pid)
     return ESP_ERR_NOT_FOUND;
 }
 
+// Only the D80N family has its firmware built in. The ESPP4-A carries a D40LN.
 static uint16_t match_chip(uint16_t vid, uint16_t pid)
 {
-    if (vid == SDIO_VENDOR_ID_AIC8800D80 && pid == SDIO_DEVICE_ID_AIC8800D80) {
-        return PRODUCT_ID_AIC8800D80;
+    if (vid != SDIO_VENDOR_ID_AIC8800D80N) {
+        return AICWF_CHIPID_UNMATCHED;
     }
-    return AICWF_CHIPID_UNMATCHED;
+    switch (pid) {
+    case SDIO_DEVICE_ID_AIC8800D80N:
+    case SDIO_DEVICE_ID_AIC8800D80LN:
+    case SDIO_DEVICE_ID_AIC8800D80WN:
+    case SDIO_DEVICE_ID_AIC8800D40N:
+    case SDIO_DEVICE_ID_AIC8800D40LN:
+    case SDIO_DEVICE_ID_AIC8800D40WN:
+        return PRODUCT_ID_AIC8800D80N;
+    default:
+        return AICWF_CHIPID_UNMATCHED;
+    }
 }
 
-// Identification and the ID registers work at this clock with any sampling phase
 static esp_err_t card_init(void)
 {
     sdmmc_host_t host = SDMMC_HOST_DEFAULT();
@@ -471,27 +490,44 @@ static esp_err_t card_init(void)
     return sdmmc_card_init(&host, &s_card);
 }
 
-static bool test_read(const uint8_t *ref, size_t len, int rounds)
+// ESP-IDF writes the phase register but not the update bit that its own clock functions set after every
+// other change of this register, so that is done here.
+// When the two slots alternate, ESP-IDF sets that bit while the register still holds the phase of the
+// other slot. The TF card (20 MHz, where a quarter of a cycle more does no harm) therefore gets the
+// same phase, which makes the order irrelevant.
+static esp_err_t set_phase(sdmmc_delay_phase_t phase)
 {
-    uint8_t buf[TEST_LEN];
+    s_phase = phase;
+    ESP_RETURN_ON_ERROR(sdmmc_host_set_input_delay(OTHER_SLOT, phase), TAG, "sampling phase");
+    ESP_RETURN_ON_ERROR(sdmmc_host_set_input_delay(SLOT, phase), TAG, "sampling phase");
+    PERIPH_RCC_ATOMIC() {
+        (void)__DECLARE_RCC_ATOMIC_ENV;
+        HP_SYS_CLKRST.peri_clk_ctrl02.reg_sdio_ls_clk_edge_cfg_update = 1;
+        HP_SYS_CLKRST.peri_clk_ctrl02.reg_sdio_ls_clk_edge_cfg_update = 0;
+    }
+    return ESP_OK;
+}
 
-    for (int i = 0; i < rounds; i++) {
-        if (sdmmc_io_read_bytes(&s_card, 0, s_cis_addr, buf, len) != ESP_OK || memcmp(buf, ref, len)) {
+// The chip allows a single byte per data transfer on function 0. Each one carries its own checksum.
+static bool test_read(const uint8_t *ref, int rounds)
+{
+    uint8_t b;
+
+    for (int i = 0; i < rounds * TEST_LEN; i++) {
+        uint32_t n = i % TEST_LEN;
+        if (sdmmc_io_read_bytes(&s_card, 0, s_cis_addr + n, &b, 1) != ESP_OK || b != ref[n]) {
             return false;
         }
     }
     return true;
 }
 
-// Switches to high speed and picks the input sampling phase by reading the CIS repeatedly with each one.
-// Keeps the safe clock if that fails.
+// Switches to high speed, or stays at the safe clock if the chip does not answer reliably there.
+// The sampling phase is fixed: these short reads also pass with phase 0, which then fails in long
+// transfers. Phase 1 has moved 10 MB at 40 MHz on an ESPP4-A without an error.
 static void speed_up(int khz)
 {
-    static const sdmmc_delay_phase_t phases[4] = { SDMMC_DELAY_PHASE_0, SDMMC_DELAY_PHASE_1, SDMMC_DELAY_PHASE_2,
-                                                   SDMMC_DELAY_PHASE_3 };
     uint8_t ref[TEST_LEN], speed = 0;
-    bool pass[4];
-    int best = -1, best_score = 0;
 
     if (khz <= SAFE_KHZ) {
         return;
@@ -501,48 +537,27 @@ static void speed_up(int khz)
             return;
         }
     }
-    bool can_test = test_read(ref, TEST_LEN, 1);
-    if (!can_test) {
-        ESP_LOGW(TAG, "block reads of the CIS do not work, sampling phase not tuned");
+    if (!test_read(ref, 1)) {
+        ESP_LOGW(TAG, "data reads of the CIS do not work, staying at %d kHz", SAFE_KHZ);
+        return;
     }
-
     if (sdmmc_io_read_byte(&s_card, 0, CCCR_BUS_SPEED, &speed) != ESP_OK || !(speed & CCCR_SPEED_SHS) ||
         sdmmc_io_write_byte(&s_card, 0, CCCR_BUS_SPEED, speed | CCCR_SPEED_EHS, NULL) != ESP_OK) {
         ESP_LOGW(TAG, "chip does not offer high speed");
         return;
     }
-    if (sdmmc_host_set_card_clk(SLOT, khz) != ESP_OK) {
+    if (sdmmc_host_set_card_clk(SLOT, khz) == ESP_OK && set_phase(FAST_PHASE) == ESP_OK && test_read(ref, 16)) {
+        int real = khz;
+        sdmmc_host_get_real_freq(SLOT, &real);
+        s_card.real_freq_khz = real;
+        s_card.max_freq_khz = khz;
         return;
-    }
-    if (!can_test) {
-        best = 0;
-    }
-    for (int i = 0; can_test && i < 4; i++) {
-        pass[i] = sdmmc_host_set_input_delay(SLOT, phases[i]) == ESP_OK && test_read(ref, TEST_LEN, 50);
-    }
-    for (int i = 0; can_test && i < 4; i++) {
-        int score = pass[i] ? 1 + pass[(i + 1) % 4] + pass[(i + 3) % 4] : 0; // prefer the middle of the window
-        if (score > best_score) {
-            best_score = score;
-            best = i;
-        }
-    }
-    if (can_test) {
-        ESP_LOGI(TAG, "sampling phases 0/90/180/270: %d%d%d%d", pass[0], pass[1], pass[2], pass[3]);
     }
 
-    if (best < 0) {
-        ESP_LOGW(TAG, "%d kHz not reliable, staying at %d kHz", khz, SAFE_KHZ);
-        sdmmc_host_set_input_delay(SLOT, SDMMC_DELAY_PHASE_0);
-        sdmmc_host_set_card_clk(SLOT, SAFE_KHZ);
-        sdmmc_io_write_byte(&s_card, 0, CCCR_BUS_SPEED, speed & ~CCCR_SPEED_EHS, NULL);
-        return;
-    }
-    sdmmc_host_set_input_delay(SLOT, phases[best]);
-    int real = khz;
-    sdmmc_host_get_real_freq(SLOT, &real);
-    s_card.real_freq_khz = real;
-    s_card.max_freq_khz = khz;
+    ESP_LOGW(TAG, "%d kHz not reliable, staying at %d kHz", khz, SAFE_KHZ);
+    sdmmc_host_set_card_clk(SLOT, SAFE_KHZ);
+    set_phase(SDMMC_DELAY_PHASE_0);
+    sdmmc_io_write_byte(&s_card, 0, CCCR_BUS_SPEED, speed & ~CCCR_SPEED_EHS, NULL);
 }
 
 void aic8800_bus_slow_down(void)
@@ -594,6 +609,8 @@ esp_err_t aic8800_bus_probe(void)
     s_card_ready = false;
     ESP_RETURN_ON_ERROR(host_setup(), TAG, "SDMMC host");
 
+    ESP_RETURN_ON_ERROR(set_phase(SDMMC_DELAY_PHASE_0), TAG, "SDMMC host");
+
     esp_err_t err = ESP_FAIL;
     for (int i = 0; i < 3 && err != ESP_OK; i++) {
         err = card_init();
@@ -615,7 +632,7 @@ esp_err_t aic8800_bus_probe(void)
     ESP_LOGI(TAG, "SDIO %04x:%04x, %d functions, %d-bit, %d kHz", vid, pid, s_card.num_io_functions,
              1 << s_card.log_bus_width, s_card.real_freq_khz);
     if (g_runtime_chipid == AICWF_CHIPID_UNMATCHED) {
-        ESP_LOGE(TAG, "no firmware built in for this chip");
+        ESP_LOGE(TAG, "no firmware built in for this chip, only for the AIC8800 D80N family (c8a1:9081 to 9086)");
         return ESP_ERR_NOT_SUPPORTED;
     }
     s_card_ready = true;

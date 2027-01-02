@@ -27,6 +27,7 @@
 static SemaphoreHandle_t s_lock; // one driver request at a time
 static bool s_ready;
 static bool s_monitor;
+static bool s_monitor_lost; // a restart ended it
 static aic8800_frame_cb_t s_frame_cb;
 static void *s_frame_arg;
 
@@ -34,6 +35,67 @@ static void *s_frame_arg;
 void aic_platform_init(void);
 void wifi_driver_init(void);
 int aic_wifi_init_mac(void);
+
+// ---- driver state ----
+
+// The driver task clears wifi_drive_op when it is done and then copies g_wifi_init to wifi_init_status
+static bool driver_idle(void)
+{
+    const volatile struct aic_wifi_dev *dev = &aicwf_wifi_dev;
+
+    return !dev->wifi_drive_op && dev->wifi_init_status == (uint32_t)dev->g_wifi_init;
+}
+
+static bool driver_up(void)
+{
+    return aicwf_wifi_dev.wifi_init_status && !aic8800_failed();
+}
+
+static void driver_restart(void)
+{
+    aic8800_bus_slow_down();
+    wifi_driver_action(AIC_DRIVER_REBOOT_RESET);
+}
+
+static esp_err_t driver_wait(void)
+{
+    TickType_t start = xTaskGetTickCount();
+
+    while (!driver_idle()) {
+        if (xTaskGetTickCount() - start > pdMS_TO_TICKS(INIT_TIMEOUT_MS)) {
+            return ESP_ERR_TIMEOUT;
+        }
+        vTaskDelay(pdMS_TO_TICKS(50));
+    }
+    return driver_up() ? ESP_OK : ESP_FAIL;
+}
+
+// To be called with s_lock held before any request: the vendor functions crash while the driver is down.
+// If the last restart failed, this begins another one.
+static esp_err_t driver_check(void)
+{
+    if (!driver_idle()) {
+        return ESP_ERR_INVALID_STATE;
+    }
+    if (!driver_up()) {
+        driver_restart();
+        return ESP_ERR_INVALID_STATE;
+    }
+    return ESP_OK;
+}
+
+void aic8800_going_down(void)
+{
+    // A request may still wait for the chip. It gives up after 8 to 10 s.
+    bool locked = xSemaphoreTake(s_lock, pdMS_TO_TICKS(30000));
+
+    aicwf_wifi_dev.wifi_init_status = 0; // set again after a successful start
+    s_monitor_lost |= s_monitor;
+    s_monitor = false;
+    if (locked) {
+        xSemaphoreGive(s_lock);
+    }
+}
 
 esp_err_t aic8800_init(void)
 {
@@ -55,13 +117,13 @@ esp_err_t aic8800_init(void)
     wifi_driver_init();
 
     TickType_t start = xTaskGetTickCount();
-    while (!GetWiFiInitStat()) {
-        if (xTaskGetTickCount() - start > pdMS_TO_TICKS(INIT_TIMEOUT_MS)) {
-            ESP_LOGE(TAG, "driver did not start within %d s", INIT_TIMEOUT_MS / 1000);
-            return ESP_ERR_TIMEOUT;
-        }
-        vTaskDelay(pdMS_TO_TICKS(50));
+    esp_err_t err = driver_wait();
+    if (err == ESP_FAIL) {
+        ESP_LOGW(TAG, "driver did not start, trying once more with a slower bus clock");
+        driver_restart();
+        err = driver_wait();
     }
+    ESP_RETURN_ON_ERROR(err, TAG, "driver did not start");
     aic_wifi_init_mac();
     s_ready = true;
     ESP_LOGI(TAG, "ready after %lu ms, %u KB internal RAM left", (unsigned long)pdTICKS_TO_MS(xTaskGetTickCount() - start),
@@ -81,13 +143,11 @@ esp_err_t aic8800_survey(uint16_t freq, aic8800_survey_t *out, aic8800_ap_t *aps
     ESP_RETURN_ON_FALSE(out && (!aps || ap_count), ESP_ERR_INVALID_ARG, TAG, "bad argument");
     ESP_RETURN_ON_FALSE(s_ready, ESP_ERR_INVALID_STATE, TAG, "not initialized");
 
-    esp_err_t err = ESP_OK;
     aic_ext_survey_t s;
 
     xSemaphoreTake(s_lock, portMAX_DELAY);
-    if (s_monitor) {
-        err = ESP_ERR_INVALID_STATE;
-    } else {
+    esp_err_t err = s_monitor ? ESP_ERR_INVALID_STATE : driver_check();
+    if (err == ESP_OK) {
         aic_ext_survey_clear(freq);
         if (aic_ext_passive_scan(freq)) {
             err = ESP_FAIL;
@@ -191,16 +251,24 @@ esp_err_t aic8800_monitor_start(uint16_t freq, aic8800_filter_t filter, aic8800_
     ESP_RETURN_ON_FALSE(cb, ESP_ERR_INVALID_ARG, TAG, "no callback");
     ESP_RETURN_ON_FALSE(s_ready, ESP_ERR_INVALID_STATE, TAG, "not initialized");
 
-    esp_err_t err = ESP_ERR_INVALID_STATE;
     xSemaphoreTake(s_lock, portMAX_DELAY);
-    if (!s_monitor) {
+    esp_err_t err = s_monitor ? ESP_ERR_INVALID_STATE : driver_check();
+    if (err == ESP_OK) {
+        if (s_monitor_lost) {
+            aic_wifi_monitor_stop(); // the vendor code does not notice the restart and would refuse to start
+            s_monitor_lost = false;
+        }
         s_frame_arg = arg;
         s_frame_cb = cb;
         // Not started yet, so this only stores the value
         aic_wifi_monitor_set_filter(filter == AIC8800_FILTER_MANAGEMENT ? FILTER_MANAGEMENT
                                                                         : FILTER_VENDOR_DEFAULT | FILTER_CONTROL);
+        aic_wifi_mode_set(WIFI_MODE_MONITOR); // the monitor does not start in any other mode
         s_monitor = aic_wifi_monitor_start(freq, monitor_rx, NULL) == 0;
-        err = s_monitor ? ESP_OK : ESP_FAIL;
+        if (!s_monitor) {
+            aic_wifi_mode_set(WIFI_MODE_UNKNOWN);
+            err = ESP_FAIL;
+        }
     }
     xSemaphoreGive(s_lock);
     return err;
@@ -213,6 +281,11 @@ esp_err_t aic8800_monitor_set_channel(uint16_t freq)
     esp_err_t err = !s_monitor ? ESP_ERR_INVALID_STATE : aic_wifi_monitor_set_chan(freq) ? ESP_FAIL : ESP_OK;
     xSemaphoreGive(s_lock);
     return err;
+}
+
+bool aic8800_monitor_running(void)
+{
+    return s_monitor;
 }
 
 esp_err_t aic8800_monitor_stop(void)

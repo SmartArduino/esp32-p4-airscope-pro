@@ -91,7 +91,8 @@ static int scan_and_wait(struct fhost_cntrl_link *link, uint16_t freq)
     }
     fhost_scan_start();
 
-    while (aic_recv(link->sock_recv, &hdr, sizeof(hdr), AIC_MSG_PEEK) >= 0) {
+    // 0 means that nothing came for 10 s
+    while (aic_recv(link->sock_recv, &hdr, sizeof(hdr), AIC_MSG_PEEK) > 0) {
         if (hdr.id == CFGRWNX_SCAN_DONE_EVENT) {
             struct cfgrwnx_scan_completed done;
             int len = aic_recv(link->sock_recv, &done, sizeof(done), 0);

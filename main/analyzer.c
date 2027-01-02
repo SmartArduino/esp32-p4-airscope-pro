@@ -354,7 +354,7 @@ static void listen(size_t index, uint16_t freq)
     for (int i = 0; i < RESURVEY_SECONDS && s_wanted_freq == freq && !s_paused; i++) {
         ulTaskNotifyTake(pdTRUE, pdMS_TO_TICKS(1000));
         int64_t now = esp_timer_get_time();
-        if (s_wanted_freq != freq || s_paused) {
+        if (s_wanted_freq != freq || s_paused || !aic8800_monitor_running()) {
             break;
         }
         xSemaphoreTake(s_lock, portMAX_DELAY);

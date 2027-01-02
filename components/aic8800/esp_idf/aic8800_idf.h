@@ -11,5 +11,11 @@ esp_err_t aic8800_bus_probe(void);
 // Makes the next probe use the slow clock.
 void aic8800_bus_slow_down(void);
 
+// The driver reported an error while it was starting.
+bool aic8800_failed(void);
+
+// Called by the driver task before it stops the driver and cuts the power.
+void aic8800_going_down(void);
+
 // Firmware log filter: 2 = errors, 3 = warnings, 4 = info, 5 = verbose.
 void aic8800_log_level(int severity);
